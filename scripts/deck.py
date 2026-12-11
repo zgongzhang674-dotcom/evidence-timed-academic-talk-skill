@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Template-preserving academic deck utilities. No model/API calls. Version 1.1.0."""
+"""Template-preserving academic deck utilities. No model/API calls. Version 1.2.0."""
 import argparse
 import copy
 import hashlib
@@ -117,11 +117,42 @@ class Package:
                 z.writestr(name, data)
 
 def texts(el):
-    return '\n'.join(''.join(p.itertext()) for p in el.findall('.//a:t', NS))
+    # Adjacent styled runs are not separate lines. Preserve actual paragraphs
+    # and explicit breaks while collecting ordinary DrawingML text.
+    return '\n'.join(''.join('\n' if n.tag == q('a:br') else n.text or ''
+                             for n in p.iter() if n.tag in (q('a:t'), q('a:br')))
+                     for p in el.findall('.//a:p', NS))
 
 def shape_id(el):
     node = el.find('.//p:cNvPr', NS)
     return node.get('id') if node is not None else None
+
+
+def select_child(shape, child_path):
+    if not isinstance(child_path, list):
+        raise ValueError('child_path must be an inspected list of child shape IDs')
+    for sid in child_path:
+        if shape.tag != q('p:grpSp'):
+            raise ValueError('child_path may traverse only actual groups')
+        matches = [child for child in shape if shape_id(child) == str(sid)]
+        if len(matches) != 1:
+            raise ValueError('Unknown or ambiguous child shape ID: ' + str(sid))
+        shape = matches[0]
+    return shape
+
+
+def grouped_text_targets(shape, path=None):
+    targets = []
+    for child in shape:
+        sid = shape_id(child)
+        if sid is None:
+            continue
+        child_path = (path or []) + [int(sid)]
+        if child.tag == q('p:grpSp'):
+            targets.extend(grouped_text_targets(child, child_path))
+        elif child.find('p:txBody', NS) is not None:
+            targets.append({'child_path': child_path, 'text': texts(child)})
+    return targets
 
 def shape_geometry(part, el, pkg, trail=()):
     """Resolve ordinary placeholder dimensions without modifying the package."""
@@ -184,6 +215,8 @@ def describe(part, root, pkg):
         shapes.append({'id': int(sid), 'name': cn.get('name'), 'type': E.QName(el).localname,
                        'placeholder': dict(ph.attrib) if ph is not None else None,
                        'text': texts(el), 'z_order': order, **shape_geometry(part, el, pkg)})
+        if el.tag == q('p:grpSp'):
+            shapes[-1]['text_targets'] = grouped_text_targets(el)
     rels = [{'id': r.get('Id'), 'type': r.get('Type').split('/')[-1],
              'target': r.get('Target') if r.get('TargetMode') == 'External' else resolve(part, r.get('Target'))}
             for r in pkg.getrels(part)]
@@ -243,6 +276,62 @@ def replace_text(shape, text):
         sub(r, 'a:t').text = str(line)
         if end is not None:
             p.append(copy.deepcopy(end))
+
+def patch_text(shape, old_text, new_text, occurrence=None):
+    """Replace one exact literal inside ordinary runs; retain all run/paragraph XML.
+
+    Matches never cross a paragraph, field, line break or equation. Only a:t text
+    is changed. The inserted text takes the first matched run's existing style.
+    """
+    body = shape.find('p:txBody', NS)
+    if body is None or not isinstance(old_text, str) or not old_text:
+        raise ValueError('Text patch requires a text shape and nonempty old_text')
+    if not isinstance(new_text, str) or any(c in old_text + new_text for c in '\r\n'):
+        raise ValueError('Text patch must stay within ordinary text on one line')
+    if occurrence is not None and (type(occurrence) is not int or occurrence < 1):
+        raise ValueError('occurrence must be a positive 1-based integer')
+    matches = []
+    for paragraph in body.findall('a:p', NS):
+        groups, group = [], []
+        for child in paragraph:
+            t = child.find('a:t', NS) if child.tag == q('a:r') else None
+            if t is not None:
+                group.append(t)
+            elif group:
+                groups.append(group)
+                group = []
+        if group:
+            groups.append(group)
+        for group in groups:
+            value = ''.join(t.text or '' for t in group)
+            start = 0
+            while True:
+                pos = value.find(old_text, start)
+                if pos < 0:
+                    break
+                matches.append((group, pos, pos + len(old_text)))
+                start = pos + len(old_text)
+    if not matches:
+        raise ValueError('old_text not found in ordinary contiguous runs')
+    if occurrence is None and len(matches) != 1:
+        raise ValueError('Ambiguous text patch; supply occurrence after inspecting the shape')
+    selected = occurrence or 1
+    if selected > len(matches):
+        raise ValueError('Requested text patch occurrence does not exist')
+    group, start, end = matches[selected - 1]
+    cursor, inserted = 0, False
+    for t in group:
+        value = t.text or ''
+        stop = cursor + len(value)
+        if cursor < end and stop > start:
+            left = value[:max(0, start - cursor)]
+            right = value[max(0, end - cursor):]
+            t.text = left + (new_text if not inserted else '') + right
+            inserted = True
+        cursor = stop
+    return {'old_text': old_text, 'new_text': new_text, 'occurrence': selected,
+            'match_count': len(matches), 'mode': 'literal_run_preserving'}
+
 
 def box(parent, value, tag='a:xfrm'):
     if len(value) != 4 or value[2] <= 0 or value[3] <= 0:
@@ -369,6 +458,14 @@ def table_shape(tree, sid, item):
     rows = item['rows']
     if not rows or not rows[0] or any(len(r) != len(rows[0]) for r in rows):
         raise ValueError('Table requires a nonempty rectangular rows array')
+    cell_styles = {}
+    for entry in item.get('cell_styles', []):
+        row, col = entry.get('row'), entry.get('col')
+        if type(row) is not int or type(col) is not int or not (0 <= row < len(rows) and 0 <= col < len(rows[0])):
+            raise ValueError('Cell style row/col must identify an actual 0-based cell')
+        if (row, col) in cell_styles:
+            raise ValueError('Duplicate cell style target')
+        cell_styles[row, col] = {k: entry[k] for k in ('bold', 'color', 'font_size', 'font') if k in entry}
     frame = sub(tree, 'p:graphicFrame')
     nv = sub(frame, 'p:nvGraphicFramePr')
     sub(nv, 'p:cNvPr', id=sid, name=item.get('name', 'Evidence table ' + str(sid)))
@@ -387,12 +484,14 @@ def table_shape(tree, sid, item):
         sub(grid, 'a:gridCol', w=round(w * EMU))
     for i, row in enumerate(rows):
         tr = sub(tbl, 'a:tr', h=round(item['box'][3] * EMU / len(rows)))
-        for value in row:
+        for j, value in enumerate(row):
             tc = sub(tr, 'a:tc')
             body = sub(tc, 'a:txBody')
             sub(body, 'a:bodyPr')
             sub(body, 'a:lstStyle')
-            paragraphs(body, value, dict(item, bold=i == 0))
+            style = dict(item, bold=i == 0)
+            style.update(cell_styles.get((i, j), {}))
+            paragraphs(body, value, style)
             sub(tc, 'a:tcPr')
 
 def notes_xml(note):
@@ -469,7 +568,7 @@ def build(base, planfile, out):
     # Custom shows and sections reference the original order/IDs and need explicit Office editing.
     if pkg.pres.find('p:custShowLst', NS) is not None or pkg.pres.xpath('//*[local-name()="sectionLst"]'):
         raise ValueError('Custom shows/sections require an Office editor; helper will not invalidate them')
-    changes, figures = [], []
+    changes, figures, delivered_notes = [], [], []
     evidence = {e['id']: e for e in plan.get('evidence', [])}
     for i, (sp, name) in enumerate(zip(slides, names), 1):
         if ('source_slide' in sp) == ('layout' in sp):
@@ -480,6 +579,13 @@ def build(base, planfile, out):
             root, rels = xml(pkg.parts[source]), pkg.getrels(source)
         else:
             root, rels = slide_from_layout(pkg, sp['layout'])
+        notes_mode = sp.get('notes_mode', 'replace')
+        if notes_mode not in ('replace', 'preserve'):
+            raise ValueError('notes_mode must be replace or preserve')
+        source_notes = next((resolve(source, r.get('Target')) for r in rels
+                             if source and r.get('Type') == REL + 'notesSlide'), None)
+        if notes_mode == 'preserve' and (not source_notes or source_notes not in pkg.parts):
+            raise ValueError('Preserving notes requires an existing source_slide with native notes')
         for r in list(rels):
             if r.get('Type') == REL + 'notesSlide':
                 rels.remove(r)
@@ -502,9 +608,18 @@ def build(base, planfile, out):
             sid = str(change['id'])
             if sid not in byid or byid[sid].getparent() is None:
                 raise ValueError('Unknown replace shape id: ' + sid)
-            old = texts(byid[sid])
-            replace_text(byid[sid], change['text'])
-            touched.append({'id': sid, 'action': 'replace_text', 'before': old, 'after': change['text']})
+            target = select_child(byid[sid], change.get('child_path', []))
+            if change.get('child_path') and 'text' in change:
+                raise ValueError('Grouped child editing supports narrow old_text/new_text patches only')
+            old = texts(target)
+            if 'old_text' in change or 'new_text' in change:
+                if 'text' in change:
+                    raise ValueError('Choose full text replacement OR a literal text patch')
+                patch = patch_text(target, change.get('old_text'), change.get('new_text'), change.get('occurrence'))
+                touched.append({'id': sid, 'child_path': change.get('child_path', []), 'action': 'patch_text', **patch})
+            else:
+                replace_text(target, change['text'])
+                touched.append({'id': sid, 'action': 'replace_text', 'before': old, 'after': change['text']})
         ids = [int(x.get('id')) for x in root.findall('.//p:cNvPr', NS)]
         sid = max(ids + [1]) + 1
         for item in sp.get('texts', []):
@@ -516,9 +631,12 @@ def build(base, planfile, out):
         for item in sp.get('tables', []):
             table_shape(tree, sid, item)
             sid += 1
-        notes = sp.get('notes', '').strip()
+        notes = texts(xml(pkg.parts[source_notes])) if notes_mode == 'preserve' else sp.get('notes', '').strip()
         if not notes:
             raise ValueError('Every slide requires presenter notes: ' + str(i))
+        if notes_mode == 'preserve' and sp.get('notes') is not None and sp['notes'] != notes:
+            raise ValueError('Planned notes differ from preserved native notes; choose replace explicitly')
+        delivered_notes.append(notes)
         refs = []
         for eid in sp.get('evidence_ids', []):
             if eid not in evidence:
@@ -528,12 +646,20 @@ def build(base, planfile, out):
             refs.append(eid + ': ' + source_info.get('path', ev['source']) + ' | ' + ev['locator'])
         note_text = 'Notes\n' + notes + '\n\nSources\n' + ('\n'.join(refs) or 'Framing/administrative page; see claim ledger.')
         note_name = 'ppt/notesSlides/' + prefix + 'Notes' + str(i) + '.xml'
-        nr = relroot()
-        relationship(nr, 'slide', '../slides/' + posixpath.basename(name))
-        masters = sorted(n for n in pkg.parts if n.startswith('ppt/notesMasters/') and n.endswith('.xml'))
-        if masters:
-            relationship(nr, 'notesMaster', '../notesMasters/' + posixpath.basename(masters[0]))
-        pkg.parts[note_name] = enc(notes_xml(note_text))
+        if notes_mode == 'preserve':
+            nr = pkg.getrels(source_notes)
+            slide_links = [r for r in nr if r.get('Type') == REL + 'slide']
+            if len(slide_links) != 1:
+                raise ValueError('Native notes need one unambiguous backlink to their slide')
+            slide_links[0].set('Target', '../slides/' + posixpath.basename(name))
+            pkg.parts[note_name] = pkg.parts[source_notes]
+        else:
+            nr = relroot()
+            relationship(nr, 'slide', '../slides/' + posixpath.basename(name))
+            masters = sorted(n for n in pkg.parts if n.startswith('ppt/notesMasters/') and n.endswith('.xml'))
+            if masters:
+                relationship(nr, 'notesMaster', '../notesMasters/' + posixpath.basename(masters[0]))
+            pkg.parts[note_name] = enc(notes_xml(note_text))
         pkg.parts[relpath(note_name)] = enc(nr)
         pkg.override(note_name, 'application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml')
         relationship(rels, 'notesSlide', '../notesSlides/' + posixpath.basename(note_name))
@@ -546,20 +672,22 @@ def build(base, planfile, out):
         changes.append({'slide': i, 'id': sp.get('id', str(i)), 'source_part': source,
                         'layout': sp.get('layout'), 'reason': sp.get('selection_reason'),
                         'edits': touched, 'added_texts': len(sp.get('texts', [])),
-                        'added_images': len(sp.get('images', [])), 'added_tables': len(sp.get('tables', []))})
+                        'added_images': len(sp.get('images', [])), 'added_tables': len(sp.get('tables', [])),
+                        'notes_mode': notes_mode, 'source_notes_part': source_notes,
+                        'notes_xml_preserved': notes_mode == 'preserve'})
     pkg.override('ppt/presentation.xml', 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml')
     pkg.save(out)
     od = Path(out).parent
     dump(od / 'evidence_map.json', {'case_id': plan.get('case_id'), 'sources': plan.get('sources', []),
           'evidence': plan.get('evidence', []), 'slides': [{k: sp.get(k) for k in
           ('id', 'title', 'claims', 'evidence_ids', 'seconds', 'role', 'selection_reason', 'visual_reading', 'layout_review')} for sp in slides]})
-    dump(od / 'build_record.json', {'tool': 'evidence-timed-talk 1.1.0', 'base': str(Path(base).resolve()),
+    dump(od / 'build_record.json', {'tool': 'evidence-timed-talk 1.2.0', 'base': str(Path(base).resolve()),
           'base_sha256': sha(base), 'plan_sha256': sha(planfile), 'output': str(Path(out).resolve()),
           'output_sha256': sha(out), 'changes': changes, 'figures': figures,
           'audience_brief': {k: plan.get(k) for k in ('audience', 'goal', 'takeaway', 'constraints')},
           'selection': plan.get('selection', []), 'assumptions': plan.get('assumptions', [])})
     (od / 'speaker_notes.md').write_text('\n\n'.join('## ' + str(i) + '. ' + sp.get('title', '') +
-         '\nAllocated seconds: ' + str(sp.get('seconds')) + '\n\n' + sp['notes'] for i, sp in enumerate(slides, 1)), encoding='utf-8')
+         '\nAllocated seconds: ' + str(sp.get('seconds')) + '\n\n' + delivered_notes[i-1] for i, sp in enumerate(slides, 1)), encoding='utf-8')
     dump(od / 'qa.json', plan.get('qa', []))
     (od / 'qa.md').write_text('\n\n'.join('## ' + x['question'] + '\n' + x['answer'] +
          '\nSlides: ' + str(x.get('slides', [])) + '\nEvidence: ' + ', '.join(x.get('evidence_ids', [])) +

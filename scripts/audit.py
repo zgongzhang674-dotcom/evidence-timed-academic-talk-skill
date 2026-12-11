@@ -6,8 +6,9 @@ from pathlib import Path
 import re
 import sys
 import unicodedata
-from deck import Package, NS, REL, E, xml, sha, dump, read_json, resolve, inventory
+from deck import Package, NS, REL, E, xml, sha, dump, read_json, resolve, inventory, select_child
 from layout_check import review_layout
+from source_check import check_pdf_evidence
 
 def normalized(s):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', str(s))).casefold()
@@ -28,7 +29,7 @@ def audit(planfile, deck, base=None, render=None, case=None, result=None):
     sources = {s['id']: s for s in plan.get('sources', [])}
     if len(sources) != len(plan.get('sources', [])):
         fail('Duplicate source IDs')
-    source_hashes, source_text = {}, {}
+    source_hashes, source_text, source_paths = {}, {}, {}
     for sid, s in sources.items():
         p = Path(s['path'])
         if not p.is_absolute():
@@ -37,6 +38,7 @@ def audit(planfile, deck, base=None, render=None, case=None, result=None):
             fail('Missing source: ' + str(p))
             continue
         source_hashes[sid] = sha(p)
+        source_paths[sid] = p
         if not s.get('sha256') or s['sha256'] != source_hashes[sid]:
             fail('Source SHA256 absent/stale: ' + sid)
         if p.suffix.lower() in ('.txt', '.md', '.csv', '.tsv'):
@@ -49,6 +51,10 @@ def audit(planfile, deck, base=None, render=None, case=None, result=None):
         text = source_text.get(ev.get('source'))
         if text is not None and ev.get('excerpt') and normalized(ev['excerpt']) not in normalized(text):
             fail('Evidence excerpt not found in text source: ' + eid)
+    pdf_review = check_pdf_evidence(evidence, source_paths)
+    errors.extend(pdf_review['errors'])
+    warnings.extend(pdf_review['warnings'])
+    checks['pdf_evidence_locators'] = pdf_review
     if not plan.get('audience') or not plan.get('goal'):
         fail('Audience and observable report goal required')
     if not plan.get('selection'):
@@ -116,7 +122,12 @@ def audit(planfile, deck, base=None, render=None, case=None, result=None):
         visible = normalized(' '.join(s['text'] for s in actual['shapes']))
         if sp.get('title') and normalized(sp['title']) not in visible:
             fail('Planned title missing from saved slide: ' + tag)
-        if not sp.get('notes') or normalized(sp.get('notes', '')) not in normalized(actual['notes']):
+        if sp.get('notes_mode') == 'preserve':
+            if not base:
+                fail('Preserved native notes require --base for verification: ' + tag)
+            if not actual['notes'].strip():
+                fail('Preserved native notes are empty: ' + tag)
+        elif not sp.get('notes') or normalized(sp.get('notes', '')) not in normalized(actual['notes']):
             fail('Native notes absent or inconsistent with plan: ' + tag)
         elif normalized(sp['notes']) in visible:
             warnings.append('Notes appear to repeat visible content: ' + tag)
@@ -132,7 +143,7 @@ def audit(planfile, deck, base=None, render=None, case=None, result=None):
             b = shape['box_inches']
             if b and (b[0] < -0.05 or b[1] < -0.05 or b[0] + b[2] > w + 0.05 or b[1] + b[3] > h + 0.05):
                 warnings.append('Shape extends beyond slide: ' + tag + ' / ' + str(shape['id']))
-        note = sp.get('notes', '')
+        note = sp.get('notes', actual['notes'] if sp.get('notes_mode') == 'preserve' else '')
         chinese = len(re.findall(r'[\u3400-\u9fff]', note))
         words = len(re.findall(r'[A-Za-z0-9]+(?:[-\'][A-Za-z0-9]+)*', note))
         estimated = chinese / 240 * 60 + words / 130 * 60 + sp.get('pause_seconds', 0)
@@ -187,6 +198,29 @@ def audit(planfile, deck, base=None, render=None, case=None, result=None):
             for sid, shape in old.items():
                 if sid not in touched and (sid not in new or E.tostring(shape, method='c14n') != E.tostring(new[sid], method='c14n')):
                     fail('Unrequested shape changed: slide ' + str(i + 1) + ' id ' + sid)
+            patched = {str(x['id']) for x in sp.get('replace', []) if 'old_text' in x}
+            full_replaced = {str(x['id']) for x in sp.get('replace', []) if 'text' in x}
+            for sid in patched - full_replaced:
+                if sid not in old or sid not in new:
+                    fail('Patched shape missing: ' + sid)
+                    continue
+                # Independent invariant: only text-node values may change in a narrow patch.
+                a, b = xml(E.tostring(old[sid])), xml(E.tostring(new[sid]))
+                for root in (a, b):
+                    for change in sp.get('replace', []):
+                        if str(change['id']) == sid and 'old_text' in change:
+                            target = select_child(root, change.get('child_path', []))
+                            for t in target.findall('.//a:t', NS):
+                                t.text = ''
+                if E.tostring(a, method='c14n') != E.tostring(b, method='c14n'):
+                    fail('Text patch changed run/paragraph formatting or other XML: slide ' + str(i + 1) + ' id ' + sid)
+            if sp.get('notes_mode') == 'preserve':
+                def note_part(package, slide):
+                    return next((resolve(slide, r.get('Target')) for r in package.getrels(slide)
+                                 if r.get('Type') == REL + 'notesSlide'), None)
+                old_note, new_note = note_part(bp, bparts[index]), note_part(pkg, active_parts[i])
+                if not old_note or not new_note or bp.parts[old_note] != pkg.parts[new_note]:
+                    fail('Native notes XML changed despite notes_mode=preserve: slide ' + str(i + 1))
     for qa in plan.get('qa', []):
         if not qa.get('answer') or not qa.get('question'):
             fail('Incomplete Q&A entry')
@@ -211,6 +245,15 @@ def audit(planfile, deck, base=None, render=None, case=None, result=None):
             if not p.is_file() or sha(p) != f['sha256']:
                 fail('Missing/stale rendered artifact: ' + str(p))
         checks['render'] = {'status': rr.get('status'), 'page_count': rr.get('page_count')}
+        required_fonts = c.get('required_fonts', [])
+        font_matches = rr.get('font_matches', {})
+        checks['required_font_matches'] = {f: font_matches.get(f) for f in required_fonts}
+        for font in required_fonts:
+            matched = font_matches.get(font)
+            if not matched:
+                warnings.append('Required font matching unverified; inspect renderer/native font resolution: ' + font)
+            elif normalized(font) not in {normalized(x) for x in matched.strip().split(',')}:
+                fail('Required font substituted: ' + font + ' -> ' + matched.strip())
         text_record = rr.get('text_file')
         rendered_text = Path(text_record['path']) if text_record else None
         if text_record and (not rendered_text.is_file() or sha(rendered_text) != text_record['sha256']):

@@ -1,6 +1,6 @@
 # Provenance and method boundaries
 
-Research checked 2026-12-11. Original implementation; no copied upstream code or bundled third-party templates. These inform method choices, not claims of official benchmark improvement.
+Research checked 2026-12-12. Original implementation; no copied upstream code or bundled third-party templates. These inform method choices, not claims of official benchmark improvement.
 
 - [Bourne 2007](https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.0030077): audience-first selection, a coherent story and timing practice. Adaptation: explicit listener goal and time/selection ledger.
 - [Naegle 2021](https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.1009554): one central idea, informative headings, matching graphics and immediate citation. Adaptation: fixed case page counts take priority over the article's minute-per-slide planning heuristic.
@@ -14,3 +14,9 @@ Expected added value: a reviewable connection from audience choice and timing to
 
 - [Placeholder inheritance architecture](https://python-pptx.readthedocs.io/en/latest/user/placeholders-understanding.html): slide placeholders inherit by layout `idx`; layout placeholders inherit by master type. Used to improve measured geometry inspection, not to replace template geometry. The installed independent reader is used only in local validation, not required by this package.
 - [Kehs research handout](https://writing.engr.psu.edu/slide_handouts/michelle_kehs.pdf), physical pages 6, 7, 10, 13, 14, and [Kirsch handout](https://writing.engr.psu.edu/slide_handouts/kathryn_kirsch.pdf), pages 3, 4, 7: actual method, result, navigation and conclusion designs were viewed in local qualitative comparisons. They motivate concrete figure-reading paths and evidence-bearing conclusions. Their scientific content and binary slides are not redistributed in this Skill.
+
+# Version 1.2 additions
+
+- [Harvard Catalyst slides guidance](https://catalyst.harvard.edu/writing-communication-center/visualize-science/slides/), [research-presentation rubric](https://catalyst.harvard.edu/wp-content/uploads/2025/02/wcc_research_pres_rubric.pdf) and [assertion-evidence example](https://catalyst.harvard.edu/wp-content/uploads/2025/02/assertion_evidence_slide.pdf): actual guidance and example distinguish visible evidence, audience fit and speaking quality. Adaptation: source-first and audience-first final review, with human rehearsal/understanding explicitly unmeasured when not performed.
+- [Michael Alley's public native AE template](https://www.craftscicom.org/ae_templates.html), actual 17-slide 16:9 PPTX, especially slides 9, 10 and 16: visual evidence and reading paths; mixed-format grouped text and notes provided a real preservation example. Local rendering exposed a font substitution problem; new checks require explicit treatment of specified fonts. No template, font or scientific diagram is redistributed.
+- [Ronneberger, Fischer and Brox, U-Net, arXiv v1](https://arxiv.org/pdf/1505.04597), full eight-page paper and figures/tables on physical pages 2, 5, 6 and 7: used for local actual-artifact review, not as a precomputed case. It motivated general checks for metric-dependent rankings, training versus prediction panels, table precision and bounded inference. Local English and Chinese talks changed selection, speaking order and questions; they do not establish independent Agent efficacy or official scores.

@@ -1,4 +1,4 @@
-# Evidence-timed academic talks — 1.1.0
+# Evidence-timed academic talks — 1.2.0
 
 An Agent skill for organizing existing scientific material for a specified audience and duration, while preserving exact evidence, native editable templates, speaking notes and reproducible export checks.
 
@@ -26,8 +26,12 @@ Checks detect some mechanical errors, not scientific entailment or visual qualit
 
 Version 1.1 adds inherited-placeholder/table geometry inspection, content-overlap review candidates, source-raster sampling/crop provenance, and a figure-reading plan for audience-specific explanation. These changes address observed inspection gaps; they are not a substitute for looking at every final slide. An intentionally overlapping label can be recorded with a reason after actual review.
 
+Version 1.2 adds literal text patches that preserve other run formatting, explicit grouped-text selection, unchanged native-note preservation, sparse native-table cell emphasis, PDF page/excerpt checks and required-font substitution detection. Its [final review](references/final-review.md) checks metric-specific claims, training-versus-result figures, source precision and audience adaptation against actual exported pages. The PDF checker can confirm a literal location, not scientific support; scanned/unextractable pages still need a documented visual check. Narrow patches do not cross fields, equations, breaks or paragraphs; ambiguous matches require an explicit occurrence.
+
 Maintenance: update rules only from observed failures, keep source links and helper interfaces aligned, rerun the synthetic example and regression checks after changes, and preserve the original case contract. All code and illustrative materials in this directory are original and available under the MIT license. Third-party papers/software retain their own licenses; no third-party binary template is redistributed.
 
 Reproduce deterministic helper checks with `python tests/check_tools.py --out /tmp/evidence-talk-checks --render`. These tests exercise ordinary creation, scoped editing, real export and several error paths. They do not compare independent base/Skill Agents or predict official scores.
 
 Run `python tests/check_layout.py --out /tmp/evidence-talk-layout-checks` for the inherited geometry, native table-frame, overlap, PNG checksum and stale crop-provenance regressions. Use a fresh output directory when repeating these failure-path tests.
+
+Run `python tests/check_preservation.py --out /tmp/evidence-talk-preservation-checks --render` for narrow-edit, mixed-format, grouped-text, note, PDF-evidence and required-font checks. These are deterministic helper checks, not independent base/Skill-Agent trials. Actual local paper and public-slide comparisons informed the rules; they are not bundled as official answers or claimed as an official gain.
