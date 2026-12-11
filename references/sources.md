@@ -10,3 +10,7 @@ Research checked 2026-12-11. Original implementation; no copied upstream code or
 - [LibreOffice filters](https://help.libreoffice.org/latest/en-US/text/shared/guide/convertfilters.html): actual editable-file to PDF export followed by page images. Successful conversion alone does not prove scientific or visual quality.
 
 Expected added value: a reviewable connection from audience choice and timing to individual evidence and editable artifacts. It is an integration of established ideas, not a claim to invent assertion–evidence, slide planning or PowerPoint editing. Official base-Agent/Skill-Agent comparisons remain the platform's responsibility.
+# Version 1.1 additions
+
+- [Placeholder inheritance architecture](https://python-pptx.readthedocs.io/en/latest/user/placeholders-understanding.html): slide placeholders inherit by layout `idx`; layout placeholders inherit by master type. Used to improve measured geometry inspection, not to replace template geometry. The installed independent reader is used only in local validation, not required by this package.
+- [Kehs research handout](https://writing.engr.psu.edu/slide_handouts/michelle_kehs.pdf), physical pages 6, 7, 10, 13, 14, and [Kirsch handout](https://writing.engr.psu.edu/slide_handouts/kathryn_kirsch.pdf), pages 3, 4, 7: actual method, result, navigation and conclusion designs were viewed in local qualitative comparisons. They motivate concrete figure-reading paths and evidence-bearing conclusions. Their scientific content and binary slides are not redistributed in this Skill.

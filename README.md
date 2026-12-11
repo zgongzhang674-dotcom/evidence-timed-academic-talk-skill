@@ -1,4 +1,4 @@
-# Evidence-timed academic talks — 1.0.0
+# Evidence-timed academic talks — 1.1.0
 
 An Agent skill for organizing existing scientific material for a specified audience and duration, while preserving exact evidence, native editable templates, speaking notes and reproducible export checks.
 
@@ -24,6 +24,10 @@ Useful for lab meetings, defenses, reviews and adapting existing academic presen
 
 Checks detect some mechanical errors, not scientific entailment or visual quality. Timing is allocated/estimated unless rehearsed. Official quality/efficiency gains require the platform's fair base-Agent comparison; no benchmark score is claimed here. [Research provenance](references/sources.md).
 
+Version 1.1 adds inherited-placeholder/table geometry inspection, content-overlap review candidates, source-raster sampling/crop provenance, and a figure-reading plan for audience-specific explanation. These changes address observed inspection gaps; they are not a substitute for looking at every final slide. An intentionally overlapping label can be recorded with a reason after actual review.
+
 Maintenance: update rules only from observed failures, keep source links and helper interfaces aligned, rerun the synthetic example and regression checks after changes, and preserve the original case contract. All code and illustrative materials in this directory are original and available under the MIT license. Third-party papers/software retain their own licenses; no third-party binary template is redistributed.
 
 Reproduce deterministic helper checks with `python tests/check_tools.py --out /tmp/evidence-talk-checks --render`. These tests exercise ordinary creation, scoped editing, real export and several error paths. They do not compare independent base/Skill Agents or predict official scores.
+
+Run `python tests/check_layout.py --out /tmp/evidence-talk-layout-checks` for the inherited geometry, native table-frame, overlap, PNG checksum and stale crop-provenance regressions. Use a fresh output directory when repeating these failure-path tests.

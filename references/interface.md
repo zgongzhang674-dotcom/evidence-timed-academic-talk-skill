@@ -1,4 +1,4 @@
-# Helper interface v1
+# Helper interface v1.1 (backward-compatible plan)
 
 The plan below is an **internal working format**, not the original case's output_contract. The final `result.json` must follow the original case, including all original nested fields. The model reads source materials and creates the plan; the scripts do not infer scientific claims or generate them from filenames.
 
@@ -18,7 +18,7 @@ python "$S/scripts/audit.py" --plan /app/work/plan.json --deck /app/output/talk.
 
 The PDF crop uses physical page numbers starting at 1, coordinates in PDF points from top left. Inspect axes, labels, legend and context after cropping. Source-page cropping is extraction, not generation of scientific data. Text-only PDFs may still contain a graphic; do not rely solely on embedded-image extraction.
 
-`inspect` lists actual slide order, top-level shape IDs/names/text/positions, layout paths, relationships, fonts and hashes of protected template parts. Group subshapes may require a native editor or direct XML work; never guess their selectors. Missing geometry may be inherited from the layout/master; inspect those before placing content. Theme fonts beginning with `+` are aliases; resolve the actual theme font and fontconfig fallback.
+`inspect` lists actual slide order, top-level shape IDs/names/text/positions, layout/master shapes, relationships, fonts and hashes of protected template parts. Ordinary placeholder geometry follows slide-to-layout `idx` and layout-to-master type inheritance; table frames use their native `p:xfrm`. Each shape records the geometry source and whether axis-aligned box checks apply. Ambiguous inheritance, groups and rotations still need native inspection; never guess selectors. Theme fonts beginning with `+` are aliases; resolve the actual theme font and fontconfig fallback.
 
 ## Internal plan fields
 
@@ -63,11 +63,14 @@ Choose exactly one `source_slide` (1-based index of an actual existing slide) or
 - `remove_ids`: explicit optional shape removals. Do not remove required source figures or brand/structural elements.
 - `texts`: native editable text boxes. `box` is `[x,y,width,height]` in inches. Optional `font`, `font_size`, `color` (hex), `bold`, `align` (`l`,`ctr`,`r`) and `lang`. Use inherited placeholders whenever possible; additions require measured geometry matching the template.
 - `images`: source PNG/JPEG placed with aspect ratio preserved inside the box, never stretched. Contains `path`, `box`, `alt`; optional `name`. Paths relative to the plan are accepted. Build record logs pixel size, source hash and effective DPI. It does not certify scientific suitability or legibility.
+- If `image.png.source.json` exists, its output hash must match the image; the build record retains its PDF crop/source metadata. The PDF crop tool reports sampling for embedded raster regions when PyMuPDF supports inspection. `minimum_raster_effective_dpi_advisory` estimates the weakest such region after display scaling; it is not a global quality score or a limit on vector detail. Poppler fallback reports sampling as unavailable.
 - `tables`: native editable table, with `rows` as a rectangular array including header, `box`, optional `column_widths` summing to box width, font settings. Preserve precision, units, uncertainty and references. Do not transcribe missing data.
 - `notes`: native presenter notes. Source IDs and locators are appended automatically. Keep source references out of spoken timing text where appropriate.
 - `hidden`: defaults false; set only for explicitly permitted backup pages. All pages are rendered for inspection. `role: backup` excludes the page from main talk seconds, not automatically from fixed total count.
 - `claims`: each factual title/bullet/annotation or spoken scientific point gets text, `strength` and `evidence_ids`. Nonfactual agenda/title pages can use `kind: framing`. A limitation such as “not tested externally” is factual and requires source support/verified absence.
 - `numeric_checks` (optional): `{ "evidence_id":"E2", "key":"candidate", "value":8, "display":"8/12" }` compares to `evidence[].data[key]` and ensures the specified display appears in the saved slide. This is a consistency check, not source extraction or entailment proof.
+- `visual_reading` (optional): compact `prior_concept`, `asset`, `read_order`, `visible_condition`, `takeaway_and_boundary`, `transition`; these guide actual layout and notes, not the final result contract. See `visual-sequence.md`.
+- `layout_review` (optional): after viewing a flagged overlap, an intentional case can be recorded as `{ "shape_ids":[4,7], "disposition":"intentional", "reason":"The label sits in a verified blank source margin; no axis, legend or data is covered." }`. Use actual current shape IDs. The audit retains the intersection and declaration. Do not use this to dismiss an accidental overlap or to claim an image was viewed when it was not.
 
 Q&A entries: `question`, `answer`, `slides` (plan IDs), `evidence_ids`, `uncertainty`, and optional `cannot_answer_from_source: true`. Use the original contract vocabulary in final output; these names are only the helper's schema.
 
@@ -80,3 +83,5 @@ Q&A entries: `question`, `answer`, `slides` (plan IDs), `evidence_ids`, `uncerta
 `audit` returns 0 when mechanical checks have no errors, 2 otherwise; warnings and limits remain in its JSON. It checks source identity, text-source excerpt matches, evidence links, timings, counts, native notes, numeric consistency, internal package relationships, protected parts, unrequested shape preservation and render identity. If original `output_contract` is JSON Schema and jsonschema is installed, it validates it. For a prose/non-schema contract the Agent must perform field-by-field validation, including nested structures. No generic parser can guarantee that this contract has been understood correctly.
 
 Helper boundaries: no legacy `.ppt`, macros, complex chart/SmartArt editing, animation authoring, or automatic re-templating across unrelated packages. Custom shows/sections fail explicitly because they reference slide IDs/order. Existing unchanged charts and formulas are preserved, but render them to check compatibility. Choose available native Office tooling when these functions are required. Required tasks must not be silently dropped merely to fit this helper.
+
+`python scripts/layout_check.py talk.pptx --out layout-review.json` can inspect an existing deck alone. Audit includes the same content-box candidates. Boxes can overlap intentionally, and the check does not inspect glyph contours, alpha masks, text overflow, or all inherited background graphics. PDF text extraction can succeed even when an image covers the extracted text; inspect the actual PNG to resolve warnings.

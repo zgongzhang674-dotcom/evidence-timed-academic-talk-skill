@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mechanical checks, never a scientific/visual quality score. Version 1.0.0."""
+"""Mechanical checks, never a scientific/visual quality score. Version 1.1.0."""
 import argparse
 import json
 from pathlib import Path
@@ -7,6 +7,7 @@ import re
 import sys
 import unicodedata
 from deck import Package, NS, REL, E, xml, sha, dump, read_json, resolve, inventory
+from layout_check import review_layout
 
 def normalized(s):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', str(s))).casefold()
@@ -70,6 +71,21 @@ def audit(planfile, deck, base=None, render=None, case=None, result=None):
     checks['timing'] = {'allocated_seconds': seconds, 'budget_seconds': c.get('talk_seconds'),
                         'qa_seconds': c.get('qa_seconds'), 'type': 'allocation_not_measured_rehearsal'}
     inv = inventory(deck)
+    layout = review_layout(inv)
+    for candidate in layout['candidates']:
+        idx = candidate['slide'] - 1
+        dispositions = slides[idx].get('layout_review', []) if idx < len(slides) else []
+        approved = next((d for d in dispositions if set(d.get('shape_ids', [])) == set(candidate['shape_ids'])
+                         and d.get('disposition') == 'intentional' and d.get('reason', '').strip()), None)
+        if approved:
+            candidate['disposition'] = 'declared_intentional'
+            candidate['reason'] = approved['reason']
+        else:
+            warnings.append('Layout overlap needs visual review: slide ' + str(candidate['slide']) +
+                            ' shapes ' + str(candidate['shape_ids']) + ' / ' + candidate['kind'])
+    if layout['unresolved_shapes']:
+        warnings.append('Some grouped/rotated/inherited geometry requires native or visual inspection')
+    checks['layout_review_candidates'] = layout
     pkg = Package(deck)
     active_parts = pkg.slides()
     if len(inv['slides']) != len(slides):

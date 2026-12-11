@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Template-preserving academic deck utilities. No model/API calls. Version 1.0.0."""
+"""Template-preserving academic deck utilities. No model/API calls. Version 1.1.0."""
 import argparse
 import copy
 import hashlib
@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import zipfile
+import zlib
 
 try:
     from lxml import etree as E
@@ -122,24 +123,67 @@ def shape_id(el):
     node = el.find('.//p:cNvPr', NS)
     return node.get('id') if node is not None else None
 
+def shape_geometry(part, el, pkg, trail=()):
+    """Resolve ordinary placeholder dimensions without modifying the package."""
+    xf = next((node for path in ('p:spPr/a:xfrm', 'p:xfrm', 'p:grpSpPr/a:xfrm')
+               if (node := el.find(path, NS)) is not None), None)
+    vals = [None] * 4
+    if xf is not None:
+        for index, tag, attr in ((0, 'a:off', 'x'), (1, 'a:off', 'y'),
+                                 (2, 'a:ext', 'cx'), (3, 'a:ext', 'cy')):
+            node = xf.find(tag, NS)
+            if node is not None and node.get(attr) is not None:
+                vals[index] = int(node.get(attr)) / EMU
+    own = all(v is not None for v in vals)
+    chain = [part]
+    rotation = int(xf.get('rot', '0')) / 60000 if xf is not None else 0
+    ph = el.find('.//p:ph', NS)
+    if not own and ph is not None and part not in trail and len(trail) < 3:
+        kind = 'slideLayout' if part.startswith('ppt/slides/') else 'slideMaster' if part.startswith('ppt/slideLayouts/') else None
+        link = next((r for r in pkg.getrels(part) if r.get('Type') == REL + str(kind)
+                     and r.get('TargetMode') != 'External'), None)
+        if link is not None:
+            parent = resolve(part, link.get('Target'))
+            if parent in pkg.parts:
+                candidates = []
+                for shape in xml(pkg.parts[parent]).findall('p:cSld/p:spTree/*', NS):
+                    other = shape.find('.//p:ph', NS)
+                    if other is None:
+                        continue
+                    if kind == 'slideLayout':
+                        match = other.get('idx', '0') == ph.get('idx', '0')
+                    else:
+                        typ = ph.get('type', 'obj')
+                        typ = 'title' if typ == 'ctrTitle' else 'body' if typ in (
+                            'obj', 'subTitle', 'chart', 'tbl', 'dgm', 'media', 'clipArt', 'pic') else typ
+                        match = other.get('type', 'obj') == typ
+                    if match:
+                        candidates.append(shape)
+                # Ambiguous/custom inheritance stays unresolved rather than selecting an arbitrary shape.
+                if len(candidates) == 1:
+                    inherited = shape_geometry(parent, candidates[0], pkg, trail + (part,))
+                    if inherited['box_inches'] is not None:
+                        vals = [a if a is not None else b for a, b in zip(vals, inherited['box_inches'])]
+                        chain.extend(inherited['geometry_parts'])
+                        if xf is None:
+                            rotation = inherited['rotation_degrees']
+    resolved = all(v is not None for v in vals)
+    return {'box_inches': vals if resolved else None,
+            'geometry_source': 'own' if own else 'placeholder_inheritance' if resolved else 'unresolved',
+            'geometry_parts': chain, 'rotation_degrees': rotation,
+            'axis_aligned': abs(rotation % 180) < 0.001 and E.QName(el).localname != 'grpSp'}
+
 def describe(part, root, pkg):
     shapes = []
-    for el in root.findall('.//p:spTree/*', NS):
+    for order, el in enumerate(root.findall('p:cSld/p:spTree/*', NS)):
         sid = shape_id(el)
         if sid is None:
             continue
         cn = el.find('.//p:cNvPr', NS)
         ph = el.find('.//p:ph', NS)
-        xf = el.find('.//a:xfrm', NS)
-        box = None
-        if xf is not None:
-            off, ext = xf.find('a:off', NS), xf.find('a:ext', NS)
-            if off is not None and ext is not None:
-                box = [int(off.get('x')) / EMU, int(off.get('y')) / EMU,
-                       int(ext.get('cx')) / EMU, int(ext.get('cy')) / EMU]
         shapes.append({'id': int(sid), 'name': cn.get('name'), 'type': E.QName(el).localname,
                        'placeholder': dict(ph.attrib) if ph is not None else None,
-                       'text': texts(el), 'box_inches': box})
+                       'text': texts(el), 'z_order': order, **shape_geometry(part, el, pkg)})
     rels = [{'id': r.get('Id'), 'type': r.get('Type').split('/')[-1],
              'target': r.get('Target') if r.get('TargetMode') == 'External' else resolve(part, r.get('Target'))}
             for r in pkg.getrels(part)]
@@ -150,7 +194,7 @@ def inventory(path):
     sz = pkg.pres.find('p:sldSz', NS)
     out = {'file': str(Path(path).resolve()), 'sha256': sha(path),
            'size_inches': [int(sz.get('cx')) / EMU, int(sz.get('cy')) / EMU],
-           'slides': [], 'layouts': [], 'protected_parts': {}, 'fonts': []}
+           'slides': [], 'layouts': [], 'masters': [], 'protected_parts': {}, 'fonts': []}
     for i, n in enumerate(pkg.slides(), 1):
         s = describe(n, xml(pkg.parts[n]), pkg)
         s['number'] = i
@@ -163,6 +207,8 @@ def inventory(path):
             out['protected_parts'][n] = hashlib.sha256(data).hexdigest()
         if n.startswith('ppt/slideLayouts/') and n.endswith('.xml'):
             out['layouts'].append(describe(n, xml(data), pkg))
+        if n.startswith('ppt/slideMasters/') and n.endswith('.xml'):
+            out['masters'].append(describe(n, xml(data), pkg))
         if n.endswith('.xml') and n.startswith('ppt/'):
             root = xml(data)
             fonts.update(el.get('typeface') for el in root.iter() if el.get('typeface'))
@@ -240,7 +286,25 @@ def text_shape(tree, sid, item):
 
 def image_size(data):
     if data.startswith(b'\x89PNG\r\n\x1a\n'):
-        return struct.unpack('>II', data[16:24]), 'png'
+        offset, dimensions, has_image = 8, None, False
+        while offset + 12 <= len(data):
+            size = int.from_bytes(data[offset:offset + 4], 'big')
+            end = offset + 12 + size
+            if end > len(data):
+                raise ValueError('Truncated PNG chunk')
+            kind = data[offset + 4:offset + 8]
+            payload = data[offset + 8:offset + 8 + size]
+            stored = int.from_bytes(data[offset + 8 + size:end], 'big')
+            if zlib.crc32(kind + payload) & 0xffffffff != stored:
+                raise ValueError('PNG chunk checksum mismatch: ' + kind.decode('ascii', errors='replace'))
+            if kind == b'IHDR' and size == 13:
+                dimensions = struct.unpack('>II', payload[:8])
+            if kind == b'IDAT':
+                has_image = True
+            if kind == b'IEND' and dimensions and min(dimensions) > 0 and has_image:
+                return dimensions, 'png'
+            offset = end
+        raise ValueError('Incomplete PNG image')
     if data[:2] == b'\xff\xd8':
         i = 2
         while i + 9 < len(data):
@@ -285,8 +349,21 @@ def image_shape(pkg, tree, rels, sid, item, asset_root):
     props = sub(pic, 'p:spPr')
     box(props, fitted)
     sub(sub(props, 'a:prstGeom', prst='rect'), 'a:avLst')
-    return {'path': str(path.resolve()), 'sha256': sha(path), 'pixels': [px, py],
-            'display_inches': fitted[2:], 'effective_dpi': px / fitted[2]}
+    record = {'path': str(path.resolve()), 'sha256': sha(path), 'pixels': [px, py],
+              'display_inches': fitted[2:], 'display_box_inches': fitted,
+              'shape_id': sid, 'effective_dpi': px / fitted[2]}
+    provenance = Path(str(path) + '.source.json')
+    if provenance.is_file():
+        metadata = read_json(provenance)
+        if metadata.get('output_sha256') != record['sha256']:
+            raise ValueError('Crop provenance is for a different image: ' + str(provenance))
+        record['source_provenance'] = metadata
+        sampling = metadata.get('source_sampling', {})
+        native_dpi, raster_dpi = sampling.get('minimum_embedded_dpi'), metadata.get('dpi')
+        if native_dpi and raster_dpi:
+            record['minimum_raster_effective_dpi_advisory'] = record['effective_dpi'] * min(1, native_dpi / raster_dpi)
+            record['sampling_note'] = 'Lowest embedded-raster sampling estimate, not a quality score or a limit on vector detail.'
+    return record
 
 def table_shape(tree, sid, item):
     rows = item['rows']
@@ -475,10 +552,11 @@ def build(base, planfile, out):
     od = Path(out).parent
     dump(od / 'evidence_map.json', {'case_id': plan.get('case_id'), 'sources': plan.get('sources', []),
           'evidence': plan.get('evidence', []), 'slides': [{k: sp.get(k) for k in
-          ('id', 'title', 'claims', 'evidence_ids', 'seconds', 'role', 'selection_reason')} for sp in slides]})
-    dump(od / 'build_record.json', {'tool': 'evidence-timed-talk 1.0.0', 'base': str(Path(base).resolve()),
+          ('id', 'title', 'claims', 'evidence_ids', 'seconds', 'role', 'selection_reason', 'visual_reading', 'layout_review')} for sp in slides]})
+    dump(od / 'build_record.json', {'tool': 'evidence-timed-talk 1.1.0', 'base': str(Path(base).resolve()),
           'base_sha256': sha(base), 'plan_sha256': sha(planfile), 'output': str(Path(out).resolve()),
           'output_sha256': sha(out), 'changes': changes, 'figures': figures,
+          'audience_brief': {k: plan.get(k) for k in ('audience', 'goal', 'takeaway', 'constraints')},
           'selection': plan.get('selection', []), 'assumptions': plan.get('assumptions', [])})
     (od / 'speaker_notes.md').write_text('\n\n'.join('## ' + str(i) + '. ' + sp.get('title', '') +
          '\nAllocated seconds: ' + str(sp.get('seconds')) + '\n\n' + sp['notes'] for i, sp in enumerate(slides, 1)), encoding='utf-8')
